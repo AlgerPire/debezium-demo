@@ -6,8 +6,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
- * Service for processing MongoDB change events
- * Processes changes from source and writes to destination
+ * Service for processing MongoDB change events.
+ * Acts as a coordinator between Debezium event capture and destination writing.
  */
 @Slf4j
 @Service
@@ -17,89 +17,70 @@ public class ChangeEventProcessor {
     private final DestinationWriterService destinationWriter;
     
     /**
-     * Process a change event
+     * Process a change event by writing it to the destination database.
      * 
      * @param event The change event to process
+     * @throws IllegalArgumentException if event is null
+     * @throws RuntimeException if processing fails
      */
     public void process(ChangeEvent event) {
-        log.info("Processing change event: operation={}, source={}.{}, id={}", 
-                event.getOp(), 
-                event.getSource() != null ? event.getSource().getDb() : "unknown",
-                event.getSource() != null ? event.getSource().getCollection() : "unknown",
-                event.getId());
+        if (event == null) {
+            log.warn("Received null change event, skipping");
+            return;
+        }
+        
+        validateEvent(event);
         
         try {
-            // Write change event to destination database
+            log.debug("Processing change event: operation={}, source={}.{}, id={}", 
+                    event.getOp(), 
+                    getSourceDatabase(event),
+                    getSourceCollection(event),
+                    event.getId());
+            
             destinationWriter.writeChangeEvent(event);
             
-            // Log the operation details
-            switch (event.getOp()) {
-                case "c" -> logCreate(event);
-                case "u" -> logUpdate(event);
-                case "d" -> logDelete(event);
-                case "r" -> logRead(event);
-                default -> log.warn("Unknown operation type: {}", event.getOp());
-            }
+            log.debug("Successfully processed change event: id={}, operation={}", 
+                    event.getId(), event.getOp());
         } catch (Exception e) {
-            log.error("Error processing change event: {}", event.getId(), e);
+            log.error("Error processing change event: id={}, operation={}", 
+                    event.getId(), event.getOp(), e);
             throw new RuntimeException("Failed to process change event", e);
         }
     }
     
     /**
-     * Log create operation
+     * Validate change event before processing
      */
-    private void logCreate(ChangeEvent event) {
-        log.info("Document created in source {}.{} and written to destination: id={}", 
-                event.getSource().getDb(),
-                event.getSource().getCollection(),
-                event.getId());
+    private void validateEvent(ChangeEvent event) {
+        if (event.getOp() == null || event.getOp().isEmpty()) {
+            throw new IllegalArgumentException("Change event operation is null or empty");
+        }
         
-        // Log document details if available
-        if (event.getAfter() != null) {
-            Object topic = event.getAfter().get("topic");
-            Object crudOp = event.getAfter().get("crudOperation");
-            Object content = event.getAfter().get("content");
-            log.debug("Document details: topic={}, crudOperation={}, content={}", 
-                    topic, crudOp, content);
+        if (!OperationType.isValid(event.getOp())) {
+            log.warn("Invalid operation type in change event: {}", event.getOp());
+        }
+        
+        if (event.getId() == null || event.getId().isEmpty()) {
+            log.warn("Change event has no ID: operation={}, source={}.{}", 
+                    event.getOp(),
+                    getSourceDatabase(event),
+                    getSourceCollection(event));
         }
     }
     
     /**
-     * Log update operation
+     * Get source database name from event
      */
-    private void logUpdate(ChangeEvent event) {
-        log.info("Document updated in source {}.{} and synced to destination: {}", 
-                event.getSource().getDb(),
-                event.getSource().getCollection(),
-                event.getId());
-        
-        if (event.getUpdateDescription() != null) {
-            log.debug("Updated fields: {}", event.getUpdateDescription().getUpdatedFields());
-            if (event.getUpdateDescription().getRemovedFields() != null) {
-                log.debug("Removed fields: {}", (Object[]) event.getUpdateDescription().getRemovedFields());
-            }
-        }
+    private String getSourceDatabase(ChangeEvent event) {
+        return event.getSource() != null ? event.getSource().getDb() : "unknown";
     }
     
     /**
-     * Log delete operation
+     * Get source collection name from event
      */
-    private void logDelete(ChangeEvent event) {
-        log.info("Document deleted in source {}.{} and removed from destination: {}", 
-                event.getSource().getDb(),
-                event.getSource().getCollection(),
-                event.getId());
-    }
-    
-    /**
-     * Log read operation (snapshot)
-     */
-    private void logRead(ChangeEvent event) {
-        log.debug("Document read (snapshot) from source {}.{} and synced to destination: {}", 
-                event.getSource().getDb(),
-                event.getSource().getCollection(),
-                event.getId());
+    private String getSourceCollection(ChangeEvent event) {
+        return event.getSource() != null ? event.getSource().getCollection() : "unknown";
     }
 }
 
